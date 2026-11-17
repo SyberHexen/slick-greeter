@@ -249,7 +249,9 @@ public class MenuBar : Gtk.MenuBar
             }
         }
 
-        if (UGSettings.get_boolean (UGSettings.KEY_SHOW_KEYBOARD))
+        /* (LightDM reads the layouts from the X server: on Wayland there are
+           none, and Muffin sets the login window's layout) */
+        if (UGSettings.get_boolean (UGSettings.KEY_SHOW_KEYBOARD) && LightDM.get_layouts () != null)
         {
             var keyboard_menu = make_keyboard_item ();
             append (keyboard_menu);
@@ -602,6 +604,8 @@ public class MenuBar : Gtk.MenuBar
         keymap.state_changed.connect (() =>
         {
             var new_layout = LightDM.get_layout();
+            if (new_layout == null)
+                return;
             label.set_label(new_layout.name);
             item.set_tooltip_text(_("Keyboard layout:").concat(" ").concat(new_layout.description));
         });
