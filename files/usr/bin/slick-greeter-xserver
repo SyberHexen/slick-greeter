@@ -1,0 +1,6 @@
+#!/bin/sh
+# LightDM's X server command (see /usr/share/lightdm/lightdm.conf.d/90-slick-greeter.conf):
+# puts outputs a Wayland session left in HDR back to SDR, then starts the X
+# server LightDM asked for. LightDM appends the X server's arguments.
+/usr/bin/slick-greeter-reset-hdr
+exec X "$@"

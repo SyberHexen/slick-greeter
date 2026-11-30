@@ -269,6 +269,8 @@ public class SlickGreeter
             session = greeter.default_session_hint;
         }
 
+        leave_hdr_for_x11_session (session);
+
         var result = false;
         try
         {
@@ -283,6 +285,107 @@ public class SlickGreeter
             starting_session ();
 
         return result;
+    }
+
+    private static string? get_session_type (string session)
+    {
+        foreach (var s in LightDM.get_sessions ())
+        {
+            if (s.key == session)
+                return s.get_session_type ();
+        }
+        return null;
+    }
+
+    /* An X server shows SDR only and can't undo the HDR state Muffin leaves on
+     * its outputs (see slick-greeter-reset-hdr, which can't run while this
+     * login window's Muffin drives them): before an X11 session, put monitors
+     * in HDR back to SDR, for this login window only. */
+    private void leave_hdr_for_x11_session (string? session)
+    {
+        if (!is_wayland () || session == null || get_session_type (session) != "x")
+            return;
+
+        try
+        {
+            var bus = Bus.get_sync (BusType.SESSION);
+            var state = bus.call_sync ("org.cinnamon.Muffin.DisplayConfig",
+                                       "/org/cinnamon/Muffin/DisplayConfig",
+                                       "org.cinnamon.Muffin.DisplayConfig",
+                                       "GetCurrentState", null,
+                                       new VariantType ("(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})"),
+                                       DBusCallFlags.NONE, 3000);
+            var serial = state.get_child_value (0).get_uint32 ();
+            var monitors = state.get_child_value (1);
+            var logical_monitors = state.get_child_value (2);
+            var properties = state.get_child_value (3);
+
+            /* Each monitor's current mode, and whether any is in HDR */
+            var modes = new HashTable<string, string> (str_hash, str_equal);
+            var hdr = false;
+            for (size_t i = 0; i < monitors.n_children (); i++)
+            {
+                var monitor = monitors.get_child_value (i);
+                var connector = monitor.get_child_value (0).get_child_value (0).get_string ();
+                var mode_list = monitor.get_child_value (1);
+                for (size_t j = 0; j < mode_list.n_children (); j++)
+                {
+                    var mode = mode_list.get_child_value (j);
+                    var current = mode.get_child_value (6).lookup_value ("is-current", VariantType.BOOLEAN);
+                    if (current != null && current.get_boolean ())
+                        modes.insert (connector, mode.get_child_value (0).get_string ());
+                }
+                var color_mode = monitor.get_child_value (2).lookup_value ("color-mode", VariantType.UINT32);
+                if (color_mode != null && color_mode.get_uint32 () != 0)
+                    hdr = true;
+            }
+            if (!hdr)
+                return;
+
+            /* The same layout, in SDR */
+            var config = new VariantBuilder (new VariantType ("a(iiduba(ssa{sv}))"));
+            for (size_t i = 0; i < logical_monitors.n_children (); i++)
+            {
+                var logical = logical_monitors.get_child_value (i);
+                var specs = logical.get_child_value (5);
+                var monitor_configs = new VariantBuilder (new VariantType ("a(ssa{sv})"));
+                for (size_t j = 0; j < specs.n_children (); j++)
+                {
+                    var connector = specs.get_child_value (j).get_child_value (0).get_string ();
+                    var mode_id = modes.lookup (connector);
+                    if (mode_id == null)
+                        return;
+                    var monitor_properties = new VariantBuilder (new VariantType ("a{sv}"));
+                    monitor_properties.add ("{sv}", "color-mode", new Variant.uint32 (0));
+                    monitor_configs.add ("(ss@a{sv})", connector, mode_id, monitor_properties.end ());
+                }
+                config.add ("(iidub@a(ssa{sv}))",
+                            logical.get_child_value (0).get_int32 (),
+                            logical.get_child_value (1).get_int32 (),
+                            logical.get_child_value (2).get_double (),
+                            logical.get_child_value (3).get_uint32 (),
+                            logical.get_child_value (4).get_boolean (),
+                            monitor_configs.end ());
+            }
+            var apply_properties = new VariantBuilder (new VariantType ("a{sv}"));
+            var layout_mode = properties.lookup_value ("layout-mode", VariantType.UINT32);
+            if (layout_mode != null)
+                apply_properties.add ("{sv}", "layout-mode", layout_mode);
+
+            /* Method 1: temporary, the login window's saved settings stay */
+            bus.call_sync ("org.cinnamon.Muffin.DisplayConfig",
+                           "/org/cinnamon/Muffin/DisplayConfig",
+                           "org.cinnamon.Muffin.DisplayConfig",
+                           "ApplyMonitorsConfig",
+                           new Variant ("(uu@a(iiduba(ssa{sv}))@a{sv})", serial, 1,
+                                        config.end (), apply_properties.end ()),
+                           null, DBusCallFlags.NONE, 3000);
+            debug ("Monitors switched to SDR for the X11 session %s", session);
+        }
+        catch (Error e)
+        {
+            warning ("Failed to switch the monitors to SDR for an X11 session: %s", e.message);
+        }
     }
 
     private bool session_is_valid (string? session)
