@@ -82,3 +82,12 @@ executable(
     c_args: c_args,
     vala_args: vala_args,
 )
+
+# Resets the HDR state a Wayland session leaves before an X server starts
+executable(
+    'slick-greeter-reset-hdr',
+    'reset-hdr.c',
+    dependencies: dependency('libdrm'),
+    install: true,
+    install_dir: bindir,
+)
