@@ -11,12 +11,18 @@
 # on Wayland; the X11 ones (Cinnamon on X11) are used where they convert
 # exactly. Monitors without a configuration get Muffin's defaults.
 #
+# Muffin keeps the output settings a release Muffin doesn't know (HDR, color
+# format, RGB range, VRR) in a second file next to each one (<name>-extra.xml).
+# A configuration's settings are taken from the same user's file as the
+# configuration itself.
+#
 # The users' files are read with their own permissions, a size and time
 # limit, and only plain monitor settings are taken from them. This never
 # fails: the login window must start.
 
 config=cinnamon-monitors-wayland.xml
 x11_config=cinnamon-monitors.xml
+extra=-extra.xml
 max_size=1048576
 
 IFS=: read -r _ _ greeter_uid greeter_gid _ greeter_home _ <<EOF
@@ -24,6 +30,7 @@ $(getent passwd lightdm)
 EOF
 [ -n "$greeter_uid" ] && [ -n "$greeter_home" ] && [ -d "$greeter_home" ] || exit 0
 target="$greeter_home/.config/$config"
+extra_target="$greeter_home/.config/${config%.xml}$extra"
 
 work=$(mktemp -d) || exit 0
 trap 'rm -rf "$work"' EXIT
@@ -53,7 +60,7 @@ if read_as "$greeter_uid" "$greeter_gid" "$greeter_home/.cache/slick-greeter/$st
     last_user=$(sed -n '2,$ s/^last-user=//p' "$work/state" | head -n 1)
 fi
 
-# Each found file as "<last user?> <time> <type> <copy>"
+# Each found file as "<last user?> <time> <type> <copy> <extra copy or ->"
 getent passwd | while IFS=: read -r name _ uid gid _ home _; do
     [ "$uid" -ge "${uid_min:-1000}" ] 2>/dev/null &&
         [ "$uid" -le "${uid_max:-60000}" ] 2>/dev/null || continue
@@ -64,21 +71,30 @@ getent passwd | while IFS=: read -r name _ uid gid _ home _; do
         file="$home/.config/$config"
         [ $type = x11 ] && file="$home/.config/$x11_config"
         copy="$work/$type.$uid"
+        extra_copy="$copy.extra"
         if read_as "$uid" "$gid" "$file" "$copy"; then
-            echo "$last $(head -n 1 "$copy") $type $copy"
+            read_as "$uid" "$gid" "${file%.xml}$extra" "$extra_copy" ||
+                extra_copy=-
+            echo "$last $(head -n 1 "$copy") $type $copy $extra_copy"
         fi
     done
 done | sort -k1,1nr -k2,2nr > "$work/list"
 
 [ -s "$work/list" ] || exit 0
 
+# The configuration files first: they decide whose configuration each set of
+# monitors gets, and the extra files then give only that one's settings
 set --
-while read -r _ _ type copy; do
-    set -- "$@" "type=$type" "$copy"
+while read -r _ _ type copy _; do
+    set -- "$@" "type=$type" "file=$copy" "$copy"
+done < "$work/list"
+while read -r _ _ type copy extra_copy; do
+    [ "$extra_copy" = - ] && continue
+    set -- "$@" "type=$type" "file=$copy" "$extra_copy"
 done < "$work/list"
 
-awk '
-FNR == 1 { next }   # (the modification time)
+awk -v out_file="$work/merged" -v extra_out_file="$work/merged-extra" '
+FNR == 1 { is_extra = FILENAME != file; next }   # (the modification time)
 
 {
     line = $0
@@ -106,8 +122,12 @@ line == "</configuration>" {
     key = ""
     for (i = 1; i <= n_specs; i++)
         key = key "|" specs[i]
-    if (key in seen)
+    if (is_extra) {
+        if (seen[key] != file || (key in extra_seen))
+            next
+    } else if (key in seen) {
         next
+    }
 
     # X11 positions are in pixels: with one scale for all monitors they are
     # the Wayland (logical) positions times that scale
@@ -131,11 +151,17 @@ line == "</configuration>" {
         }
     }
 
-    seen[key] = 1
-    out = out "  <configuration>\n"
+    text = "  <configuration>\n"
     for (i = 1; i <= n_lines; i++)
-        out = out lines[i] "\n"
-    out = out "  </configuration>\n"
+        text = text lines[i] "\n"
+    text = text "  </configuration>\n"
+    if (is_extra) {
+        extra_seen[key] = 1
+        extra_out = extra_out text
+    } else {
+        seen[key] = file
+        out = out text
+    }
     next
 }
 
@@ -167,9 +193,11 @@ line == "</configuration>" {
 
 END {
     if (out != "")
-        printf "<monitors version=\"2\">\n%s</monitors>\n", out
+        printf "<monitors version=\"2\">\n%s</monitors>\n", out > out_file
+    if (out != "" && extra_out != "")
+        printf "<monitors version=\"2\">\n%s</monitors>\n", extra_out > extra_out_file
 }
-' "$@" > "$work/merged" 2>/dev/null
+' "$@" 2>/dev/null
 
 [ -s "$work/merged" ] || exit 0
 
@@ -194,6 +222,11 @@ write_as_greeter() {
         sh "$1"
 }
 
-write_as_greeter "$target" < "$work/merged"
+write_as_greeter "$target" < "$work/merged" || exit 0
+if [ -s "$work/merged-extra" ]; then
+    write_as_greeter "$extra_target" < "$work/merged-extra"
+else
+    write_as_greeter "$extra_target" < /dev/null
+fi
 
 exit 0
