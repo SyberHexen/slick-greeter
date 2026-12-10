@@ -78,6 +78,21 @@ fi
     [ -n "$LIGHTDM_TO_SERVER_FD" ] && eval "exec $LIGHTDM_TO_SERVER_FD>&-"
     [ -n "$LIGHTDM_FROM_SERVER_FD" ] && eval "exec $LIGHTDM_FROM_SERVER_FD<&-"
     unset LIGHTDM_TO_SERVER_FD LIGHTDM_FROM_SERVER_FD
+    # Muffin alone gets the slick-greeter dconf profile: the lightdm user's
+    # settings, but without window manager shortcuts, which would let anyone
+    # hide, move or close the login window (/etc/dconf/db/slick-greeter.d).
+    # Only once dconf update has made that database: a profile that can't be
+    # read would leave Muffin with no settings at all.
+    if [ -f /etc/dconf/db/slick-greeter ]; then
+        IFS=:
+        for dir in /etc ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+            if [ -f "$dir/dconf/profile/slick-greeter" ]; then
+                export DCONF_PROFILE=slick-greeter
+                break
+            fi
+        done
+        unset IFS
+    fi
     exec muffin --wayland --display-server --no-x11 --sm-disable
 ) &
 muffin_pid=$!
