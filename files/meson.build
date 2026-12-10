@@ -10,3 +10,11 @@ install_subdir(
     install_dir: prefix,
     follow_symlinks: true,
 )
+
+# The Wayland greeter's Muffin settings (dconf system database sources,
+# compiled by dconf update, which reads them only from /etc/dconf)
+install_subdir(
+    'etc' / 'dconf',
+    install_dir: get_option('sysconfdir'),
+    follow_symlinks: true,
+)
